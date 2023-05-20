@@ -39,9 +39,10 @@ let write_cap vat sid file =
   | Ok () -> ()
 
 let serve config =
-  Agents.init () >>= fun agents ->
   Lwt_main.run
-    (let clmember_sid =
+    (
+     Agents.init () >>= fun agents ->
+     let clmember_sid =
        Capnp_rpc_unix.Vat_config.derived_id config "cluster_member"
      in
      let clmember_cap = Server.cluster_member agents in
@@ -66,12 +67,12 @@ let serve config =
 open Cmdliner
 
 let serve_cmd =
-  ( Term.(const serve $ Capnp_rpc_unix.Vat_config.cmd),
-    let doc = "run the server" in
-    Term.info "serve" ~doc )
+  Cmd.v 
+    (Cmd.info "serve" ~doc:"run the server")
+    (Term.(const serve $ Capnp_rpc_unix.Vat_config.cmd))
 
 let () =
   Fmt_tty.setup_std_outputs ();
   Logs.set_reporter reporter;
   Logs.set_level ~all:true (Some Logs.Debug);
-  Term.eval serve_cmd |> Term.exit
+  exit (Cmd.eval serve_cmd)

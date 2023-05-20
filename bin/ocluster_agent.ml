@@ -58,11 +58,11 @@ let connect_addr =
   Arg.(required @@ pos 0 (some Capnp_rpc_unix.sturdy_uri) None i)
 
 let connect_cmd =
-  let doc = "run the agent" in
-  (Term.(const connect $ connect_addr), Term.info "agent" ~doc)
+  Cmd.v (Cmd.info "agent" ~doc:"run the agent")
+    Term.(const connect $ connect_addr)
 
 let () =
   Fmt_tty.setup_std_outputs ();
   Logs.set_reporter reporter;
   Logs.set_level ~all:true (Some Logs.Debug);
-  Term.eval connect_cmd |> Term.exit
+  exit (Cmd.eval connect_cmd)
