@@ -74,5 +74,4 @@ let serve_cmd =
 let () =
   Fmt_tty.setup_std_outputs ();
   Logs.set_reporter reporter;
-  Logs.set_level ~all:true (Some Logs.Debug);
   exit (Cmd.eval serve_cmd)
