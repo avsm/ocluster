@@ -1,4 +1,3 @@
-open Lwt.Infix
 open Capnp_rpc_lwt
 open Ocluster_api
 
@@ -27,37 +26,38 @@ let reporter =
   in
   { Logs.report }
 
-let run_client cluster =
+let run_client ~sw cluster =
   let hostname = "alpha" in
   let cmd = ("find", [| "find"; "/tmp/" |]) in
   Capability.with_ref cluster @@ fun t ->
   let agent = Client.ClusterUser.find ~hostname t in
-  let stdout_s, stdout_push = Lwt_stream.create () in
-  let stderr_s, stderr_push = Lwt_stream.create () in
-  let on_complete_t, on_complete_u = Lwt.task () in
-  let pout =
-    Ocluster.Server.process_out stdout_push stderr_push on_complete_u
+  let stdout_q = Eio.Stream.create 100 in
+  let stderr_q = Eio.Stream.create 100 in
+  let on_complete_t, on_complete_u = Eio.Promise.create () in
+  let pout = Ocluster.Server.process_out stdout_q stderr_q on_complete_u in
+  let _pin = Client.Agent.spawn cmd pout agent in
+  
+  let print_stream q =
+   while true do
+     Eio.Stream.take q |> Cstruct.to_string |> print_endline
+   done
   in
-  let pin = Client.Agent.spawn cmd pout agent in
-  let output_stdout_t = Lwt_stream.iter_s Lwt_io.(write stdout) stdout_s in
-  let output_stderr_t = Lwt_stream.iter_s Lwt_io.(write stderr) stderr_s in
-  let exit_t =
-    on_complete_t >>= fun exit_code ->
-    output_stdout_t >>= fun _ ->
-    Logs.info (fun l -> l "exit code %ld" exit_code);
-    Capability.dec_ref pin;
-    exit (Int32.to_int exit_code)
-  in
-  output_stdout_t <&> output_stderr_t <&> exit_t
+  Eio.Fiber.fork ~sw (fun () -> print_stream stdout_q);
+  Eio.Fiber.fork ~sw (fun () -> print_stream stderr_q);
+  let exit_code = Eio.Promise.await on_complete_t in
+  (* TODO flush stdout *)
+  Logs.info (fun l -> l "exit code %ld" exit_code);
+  exit (Int32.to_int exit_code)
 
 let connect uri =
-  Lwt_main.run
-    ( Logs.info (fun l ->
-          l "Connecting to cluster service at: %a" Uri.pp_hum uri);
-      let client_vat = Capnp_rpc_unix.client_only_vat () in
-      let sr = Capnp_rpc_unix.Vat.import_exn client_vat uri in
-      Sturdy_ref.connect_exn sr >>= fun proxy_to_service ->
-      run_client proxy_to_service )
+  Eio_main.run @@ fun env ->
+  Mirage_crypto_rng_eio.run (module Mirage_crypto_rng.Fortuna) env @@ fun () ->
+  Eio.Switch.run @@ fun sw ->
+  Logs.info (fun l -> l "Connecting to cluster service at: %a" Uri.pp_hum uri);
+  let client_vat = Capnp_rpc_unix.client_only_vat ~sw (Eio.Stdenv.net env) in
+  let sr = Capnp_rpc_unix.Vat.import_exn client_vat uri in
+  let proxy_to_service = Sturdy_ref.connect_exn sr in
+  run_client ~sw proxy_to_service
 
 open Cmdliner
 

@@ -1,4 +1,3 @@
-open Lwt.Infix
 open Capnp_rpc_lwt
 open Ocluster_api
 
@@ -27,29 +26,28 @@ let reporter =
   in
   { Logs.report }
 
-let run_client cluster =
+let run_client ~sw ~mgr cluster =
   let hostname = "alpha" in
-  Capability.with_ref Ocluster.Server.agent @@ fun callback ->
+  Capability.with_ref (Ocluster.Server.agent ~sw mgr) @@ fun callback ->
   match Ocluster.Agents.hostinfo () with
   | Error (`Msg msg) ->
       Logs.err (fun l -> l "hostinfo: %s" msg);
       exit 1
   | Ok hostinfo ->
-      Client.ClusterMember.register ~hostname ~callback ~hostinfo cluster
-      >>= fun () ->
-      let t, _ = Lwt.wait () in
+      Client.ClusterMember.register ~hostname ~callback ~hostinfo cluster;
       Logs.info (fun l -> l "Registered with cluster");
       (* TODO register sig handler for unregister *)
-      t
+      ()
 
 let connect uri =
-  Lwt_main.run
-    ( Logs.info (fun l ->
-          l "Connecting to cluster service at: %a@." Uri.pp_hum uri);
-      let client_vat = Capnp_rpc_unix.client_only_vat () in
-      let sr = Capnp_rpc_unix.Vat.import_exn client_vat uri in
-      Sturdy_ref.connect_exn sr >>= fun proxy_to_service ->
-      run_client proxy_to_service )
+  Eio_main.run @@ fun env ->
+  Mirage_crypto_rng_eio.run (module Mirage_crypto_rng.Fortuna) env @@ fun () ->
+  Eio.Switch.run @@ fun sw ->
+  Logs.info (fun l -> l "Connecting to cluster service at: %a@." Uri.pp_hum uri);
+  let client_vat = Capnp_rpc_unix.client_only_vat ~sw (Eio.Stdenv.net env) in
+  let sr = Capnp_rpc_unix.Vat.import_exn client_vat uri in
+  let proxy_to_service = Sturdy_ref.connect_exn sr in
+  run_client ~sw ~mgr:(Eio.Stdenv.process_mgr env) proxy_to_service
 
 open Cmdliner
 

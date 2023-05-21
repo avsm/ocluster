@@ -5,24 +5,24 @@ module Process : sig
     type t = Raw.Client.ProcessOut.t Capability.t
 
     val stdout :
-      chunk:string -> t -> (unit, [> `Capnp of Capnp_rpc.Error.t ]) Lwt_result.t
+      chunk:string -> t -> (unit, [> `Capnp of Capnp_rpc.Error.t ]) result
 
     val stderr :
-      chunk:string -> t -> (unit, [> `Capnp of Capnp_rpc.Error.t ]) Lwt_result.t
+      chunk:string -> t -> (unit, [> `Capnp of Capnp_rpc.Error.t ]) result
 
     val complete :
       exit_code:int32 ->
       t ->
-      (unit, [> `Capnp of Capnp_rpc.Error.t ]) Lwt_result.t
+      (unit, [> `Capnp of Capnp_rpc.Error.t ]) result
   end
 
   module In : sig
     type t = Raw.Client.ProcessIn.t Capability.t
 
     val stdin :
-      chunk:string -> t -> (unit, [> `Capnp of Capnp_rpc.Error.t ]) Lwt_result.t
+      chunk:string -> t -> (unit, [> `Capnp of Capnp_rpc.Error.t ]) result
 
-    val cancel : t -> (unit, [> `Capnp of Capnp_rpc.Error.t ]) Lwt_result.t
+    val cancel : t -> (unit, [> `Capnp of Capnp_rpc.Error.t ]) result
   end
 end
 
@@ -32,7 +32,7 @@ module Agent : sig
   type command = string * string array
 
   val exec :
-    cmd:command -> t -> (int32, [> `Capnp of Capnp_rpc.Error.t ]) Lwt_result.t
+    cmd:command -> t -> (int32, [> `Capnp of Capnp_rpc.Error.t ]) result
 
   val spawn : command -> Process.Out.t -> t -> Process.In.t
 end
@@ -47,7 +47,7 @@ module ClusterMember : sig
   }
 
   val register :
-    hostname:string -> callback:Agent.t -> hostinfo:hostinfo -> t -> unit Lwt.t
+    hostname:string -> callback:Agent.t -> hostinfo:hostinfo -> t -> unit
 end
 
 module ClusterUser : sig

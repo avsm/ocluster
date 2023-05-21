@@ -92,7 +92,7 @@ module Agent = struct
     Raw.Builder.Command.binary_set cmd_params binary;
     let _ = Raw.Builder.Command.args_set_array cmd_params args in
     Capability.call_for_value t method_id request
-    |> Lwt_result.map Results.exit_code_get
+    |> Result.map Results.exit_code_get
 
   let spawn cmd pout t =
     let open Raw.Client.Agent.Spawn in

@@ -1,4 +1,3 @@
-open Lwt.Infix
 open Capnp_rpc_net
 open Ocluster
 
@@ -39,30 +38,26 @@ let write_cap vat sid file =
   | Ok () -> ()
 
 let serve config =
-  Lwt_main.run
-    (
-     Agents.init () >>= fun agents ->
-     let clmember_sid =
-       Capnp_rpc_unix.Vat_config.derived_id config "cluster_member"
-     in
-     let clmember_cap = Server.cluster_member agents in
-     let cluser_sid =
-       Capnp_rpc_unix.Vat_config.derived_id config "cluster_user"
-     in
-     let cluser_cap = Server.cluster_user agents in
-     (* TODO make_sturdy_id needs to also add hostname and fingerprint *)
-     let make_sturdy id = Uri.make ~path:(Restorer.Id.to_string id) () in
-     let table = Restorer.Table.create make_sturdy in
-     Restorer.Table.add table clmember_sid clmember_cap;
-     Restorer.Table.add table cluser_sid cluser_cap;
-     let restore = Restorer.of_table table in
-     Capnp_rpc_unix.serve config ~restore >>= fun vat ->
-     write_cap vat clmember_sid clmember_cap_file;
-     write_cap vat cluser_sid cluser_cap_file;
-     Logs.info (fun l ->
-         l "Server running. Connect using either %S or %S.@." clmember_cap_file
-           cluser_cap_file);
-     fst @@ Lwt.wait ())
+  Eio_main.run @@ fun env ->
+  Mirage_crypto_rng_eio.run (module Mirage_crypto_rng.Fortuna) env @@ fun () ->
+  Eio.Switch.run @@ fun sw ->
+  let agents = Agents.init () in
+  let clmember_sid = Capnp_rpc_unix.Vat_config.derived_id config "cluster_member" in
+  let clmember_cap = Server.cluster_member agents in
+  let cluser_sid = Capnp_rpc_unix.Vat_config.derived_id config "cluster_user" in
+  let cluser_cap = Server.cluster_user agents in
+  (* TODO make_sturdy_id needs to also add hostname and fingerprint *)
+  let make_sturdy id = Uri.make ~path:(Restorer.Id.to_string id) () in
+  let table = Restorer.Table.create make_sturdy in
+  Restorer.Table.add table clmember_sid clmember_cap;
+  Restorer.Table.add table cluser_sid cluser_cap;
+  let restore = Restorer.of_table table in
+  let vat = Capnp_rpc_unix.serve ~sw ~net:(Eio.Stdenv.net env) config ~restore in
+  write_cap vat clmember_sid clmember_cap_file;
+  write_cap vat cluser_sid cluser_cap_file;
+  Logs.info (fun l ->
+    l "Server running. Connect using either %S or %S.@." clmember_cap_file
+    cluser_cap_file)
 
 open Cmdliner
 

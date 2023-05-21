@@ -1,8 +1,7 @@
-open! Lwt.Infix
 open Capnp_rpc_lwt
 module R = Ocluster_api.Raw
 
-let process_out stdout_push stderr_push complete_u =
+let process_out stdout_q stderr_q complete_u =
   let module P = R.Service.ProcessOut in
   P.local
   @@ object
@@ -12,27 +11,25 @@ let process_out stdout_push stderr_push complete_u =
          let open P.Stdout in
          let buf = Params.chunk_get params in
          release_param_caps ();
-         stdout_push (Some buf);
+         Eio.Stream.add stdout_q (Cstruct.of_string buf);
          Service.return @@ Service.Response.create_empty ()
 
        method stderr_impl params release_param_caps =
          let open P.Stderr in
          let buf = Params.chunk_get params in
          release_param_caps ();
-         stderr_push (Some buf);
+         Eio.Stream.add stderr_q (Cstruct.of_string buf);
          Service.return @@ Service.Response.create_empty ()
 
        method complete_impl params release_param_caps =
          let open P.Complete in
          let exit_code = Params.exit_code_get params in
          release_param_caps ();
-         stdout_push None;
-         stderr_push None;
-         Lwt.wakeup complete_u exit_code;
+         Eio.Promise.resolve complete_u exit_code;
          Service.return @@ Service.Response.create_empty ()
      end
 
-let process_in stdin_push cancel_t =
+let process_in stdin_push proc =
   let module P = R.Service.ProcessIn in
   P.local
   @@ object
@@ -42,18 +39,56 @@ let process_in stdin_push cancel_t =
          let open P.Stdin in
          let buf = Params.chunk_get params in
          release_param_caps ();
-         stdin_push (Some buf);
+         stdin_push (Cstruct.of_string buf);
          Service.return_empty ()
 
        method cancel_impl _params release_param_caps =
          let open! P.Cancel in
          release_param_caps ();
-         stdin_push None;
-         cancel_t ();
+         Eio.Process.signal proc Sys.sigterm;
          Service.return_empty ()
      end
 
-let agent =
+module Eiox = struct
+  let cstruct_stream_source () =
+    let q = Eio.Stream.create 100 in (* TODO how big? *)
+    let src = object(self)
+      val mutable data = []
+      inherit Eio.Flow.source
+      method read_into dst =
+        let avail, src = Cstruct.fillv ~dst ~src:data in
+        match avail with
+        | 0 ->
+          Eio.traceln "refilling buffer";
+          data <- [Eio.Stream.take q];
+          self#read_into dst
+        | _ ->
+          data <- src;
+          avail
+    end in
+    src, (Eio.Stream.add q)
+
+  let cstruct_stream_sink () =
+    let q = Eio.Stream.create 100 in (* TODO how big? *)
+    let sink = object
+      inherit Eio.Flow.sink
+
+      method copy src =
+        let buf = Cstruct.create 4096 in
+        try
+        while true do
+          let got = src#read_into buf in
+          Eio.Stream.add q (Cstruct.sub_copy buf 0 got)
+        done
+      with End_of_file -> ()
+
+      method! write bufs =
+        List.iter (Eio.Stream.add q) bufs
+    end in
+    sink, q
+end
+
+let agent ~sw env =
   let module Agent = R.Service.Agent in
   Agent.local
   @@ object
@@ -64,16 +99,16 @@ let agent =
          let command = Params.cmd_get params in
          release_param_caps ();
          let binary = R.Reader.Command.binary_get command in
-         let args = R.Reader.Command.args_get_array command in
-         Service.return_lwt @@ fun () ->
-         Agents.exec (binary, args) >|= function
-         | Error (`Msg msg) -> Service.fail msg
-         | Ok exit_code ->
-             let response, results =
-               Service.Response.create Results.init_pointer
-             in
-             Results.exit_code_set results exit_code;
-             Ok response
+         let args = R.Reader.Command.args_get_list command in
+         match Eio.Process.spawn ~sw env ~executable:binary args with
+         | exception exn -> Service.fail "%s" (Printexc.to_string exn)
+         | proc ->
+             match Eio.Process.await proc with
+             | `Signaled s -> Service.fail "Signal %d" s
+             | `Exited exit_code ->
+                  let response, results = Service.Response.create Results.init_pointer in
+                  Results.exit_code_set results (Int32.of_int exit_code);
+                  Service.return response
 
        method spawn_impl params release_param_caps =
          let open Agent.Spawn in
@@ -84,15 +119,34 @@ let agent =
          | None -> Service.fail "must specify callback process"
          | Some pout ->
              let binary = R.Reader.Command.binary_get command in
-             let args = R.Reader.Command.args_get_array command in
-             let stdin_stream, stdin_push = Lwt_stream.create () in
-             let cancel_t = Agents.spawn (binary, args) pout stdin_stream in
-             let pin = process_in stdin_push cancel_t in
-             let response, results =
-               Service.Response.create Results.init_pointer
+             let args = R.Reader.Command.args_get_list command in
+             let stdin, stdin_push = Eiox.cstruct_stream_source () in
+             let stdout, stdout_q = Eiox.cstruct_stream_sink () in
+             let stderr, stderr_q = Eiox.cstruct_stream_sink () in
+             let send_stream q fn =
+               while true do
+                 match fn ~chunk:(Eio.Stream.take q |> Cstruct.to_string) pout with
+                 | Ok () -> ()
+                 | Error (`Capnp _) -> failwith "TODO"
+               done
              in
-             Results.pin_set results (Some pin);
-             Service.return response
+             Eio.Fiber.fork ~sw (fun () -> send_stream stdout_q Ocluster_api.Client.Process.Out.stdout);
+             Eio.Fiber.fork ~sw (fun () -> send_stream stderr_q Ocluster_api.Client.Process.Out.stderr);
+             match Eio.Process.spawn ~sw env ~stdin ~stdout ~stderr ~executable:binary args with
+             | exception exn -> Service.fail "%s" (Printexc.to_string exn)
+             | proc -> 
+                 let pin = process_in stdin_push proc in
+                 let response, results = Service.Response.create Results.init_pointer in
+                 Eio.Fiber.fork ~sw (fun () ->
+                   match Eio.Process.await proc with
+                   | `Signaled _s -> failwith "TODO"
+                   | `Exited exit_code ->
+                        match Ocluster_api.Client.Process.Out.complete ~exit_code:(Int32.of_int exit_code) pout with
+                        | Ok () -> ()
+                        | Error (`Capnp _) -> () (* TODO error *)
+                 );
+                 Results.pin_set results (Some pin);
+                 Service.return response
      end
 
 let cluster_member t =
