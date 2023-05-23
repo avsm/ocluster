@@ -26,16 +26,16 @@ let reporter =
   in
   { Logs.report }
 
-let run_client ~sw cluster =
+let run_client ~sw cluster stdin =
   let hostname = "alpha" in
-  let cmd = ("/usr/bin/find", [| "find";  |]) in
+  let cmd = ("/usr/bin/bash", [| "bash";  |]) in
   Capability.with_ref cluster @@ fun t ->
   let agent = Client.ClusterUser.find ~hostname t in
   let stdout_q = Eio.Stream.create 100 in
   let stderr_q = Eio.Stream.create 100 in
   let on_complete_t, on_complete_u = Eio.Promise.create () in
   let pout = Ocluster.Server.process_out stdout_q stderr_q on_complete_u in
-  let _pin = Client.Agent.spawn cmd pout agent in
+  let pin = Client.Agent.spawn cmd pout agent in
   let print_stream q =
    while true do
      Eio.Stream.take q |> Cstruct.to_string |> print_endline
@@ -43,12 +43,13 @@ let run_client ~sw cluster =
   in
   Eio.Fiber.fork ~sw (fun () -> print_stream stdout_q);
   Eio.Fiber.fork ~sw (fun () -> print_stream stderr_q);
+  Eio.Flow.copy stdin (Ocluster.Server.Eiox.capnp_sink (fun chunk -> Ocluster_api.Client.Process.In.stdin ~chunk pin));
   let exit_code = Eio.Promise.await on_complete_t in
   (* TODO flush stdout *)
   Logs.info (fun l -> l "exit code %ld" exit_code);
   (* TODO triggers shutdown trace *)
   (* exit (Int32.to_int exit_code) *)
-  ()
+  Eio.Fiber.await_cancel ()
 
 let connect uri =
   Eio_main.run @@ fun env ->
@@ -59,7 +60,7 @@ let connect uri =
   let sr = Capnp_rpc_unix.Vat.import_exn client_vat uri in
   let proxy_to_service = Sturdy_ref.connect_exn sr in
   Eio.Switch.run @@ fun sw ->
-  run_client ~sw proxy_to_service
+  run_client ~sw proxy_to_service (env#stdin)
 
 open Cmdliner
 

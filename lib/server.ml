@@ -138,11 +138,11 @@ let agent ~sw env =
              let stdout = Eiox.capnp_sink (fun chunk -> PO.stdout ~chunk pout) in
              let stderr = Eiox.capnp_sink (fun chunk -> PO.stderr ~chunk pout) in
              let stdin, stdin_push = Eiox.stream_source () in
-             let pin = process_in stdin_push in
              match Eio.Process.spawn ~sw env ~stdin ~stdout ~stderr ~executable:binary args with
              | exception _exn -> Service.fail "TODO FAIL"
              | proc ->
-                  Fiber.fork ~sw (fun () ->
+                 let pin = process_in stdin_push in
+                 Fiber.fork ~sw (fun () ->
                     match Eio.Process.await proc with
                     | `Signaled _ -> failwith "XXX"
                     | `Exited code ->
@@ -150,10 +150,10 @@ let agent ~sw env =
                        | Ok () -> ()
                        | Error (`Capnp _) -> Eio.traceln "XXX await error" 
                        (* TODO this should be in a Switch.on_release in case the await is cancelled? *)
-                  );
-                  let response, results = Service.Response.create Results.init_pointer in
-                  Results.pin_set results (Some pin);
-                  Service.return response
+                 );
+                 let response, results = Service.Response.create Results.init_pointer in
+                 Results.pin_set results (Some pin);
+                 Service.return response
      end
 
 let cluster_member t =
