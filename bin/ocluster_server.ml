@@ -55,9 +55,7 @@ let serve config =
   let vat = Capnp_rpc_unix.serve ~sw ~net:(Eio.Stdenv.net env) config ~restore in
   write_cap vat clmember_sid clmember_cap_file;
   write_cap vat cluser_sid cluser_cap_file;
-  Logs.info (fun l ->
-    l "Server running. Connect using either %S or %S.@." clmember_cap_file
-    cluser_cap_file)
+  Eio.traceln "Server running. Connect using either %S or %S." clmember_cap_file cluser_cap_file
 
 open Cmdliner
 
@@ -69,4 +67,5 @@ let serve_cmd =
 let () =
   Fmt_tty.setup_std_outputs ();
   Logs.set_reporter reporter;
+  Logs.set_level ~all:true (Some Logs.Info);
   exit (Cmd.eval serve_cmd)

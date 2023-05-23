@@ -26,28 +26,31 @@ let reporter =
   in
   { Logs.report }
 
-let run_client ~sw ~mgr cluster =
+let run_client ~mgr cluster =
+  Eio.Switch.run @@ fun sw ->
+  Eio.Switch.on_release sw (fun () -> Eio.traceln "X2 finished");
   let hostname = "alpha" in
   Capability.with_ref (Ocluster.Server.agent ~sw mgr) @@ fun callback ->
   match Ocluster.Agents.hostinfo () with
   | Error (`Msg msg) ->
-      Logs.err (fun l -> l "hostinfo: %s" msg);
+      Eio.traceln "hostinfo: %s" msg;
       exit 1
   | Ok hostinfo ->
       Client.ClusterMember.register ~hostname ~callback ~hostinfo cluster;
-      Logs.info (fun l -> l "Registered with cluster");
+      Eio.traceln "Registered with cluster";
       (* TODO register sig handler for unregister *)
-      ()
+      Eio.Fiber.await_cancel ()
 
 let connect uri =
   Eio_main.run @@ fun env ->
   Mirage_crypto_rng_eio.run (module Mirage_crypto_rng.Fortuna) env @@ fun () ->
   Eio.Switch.run @@ fun sw ->
-  Logs.info (fun l -> l "Connecting to cluster service at: %a@." Uri.pp_hum uri);
+  Eio.Switch.on_release sw (fun () -> Eio.traceln "X1 finished");
+  Eio.traceln "Connecting to cluster service at: %a@." Uri.pp_hum uri;
   let client_vat = Capnp_rpc_unix.client_only_vat ~sw (Eio.Stdenv.net env) in
   let sr = Capnp_rpc_unix.Vat.import_exn client_vat uri in
   let proxy_to_service = Sturdy_ref.connect_exn sr in
-  run_client ~sw ~mgr:(Eio.Stdenv.process_mgr env) proxy_to_service
+  run_client ~mgr:(Eio.Stdenv.process_mgr env) proxy_to_service
 
 open Cmdliner
 
@@ -62,4 +65,5 @@ let connect_cmd =
 let () =
   Fmt_tty.setup_std_outputs ();
   Logs.set_reporter reporter;
+  Logs.set_level ~all:true (Some Logs.Info);
   exit (Cmd.eval connect_cmd)

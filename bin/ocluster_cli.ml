@@ -28,7 +28,7 @@ let reporter =
 
 let run_client ~sw cluster =
   let hostname = "alpha" in
-  let cmd = ("find", [| "find"; "/tmp/" |]) in
+  let cmd = ("/usr/bin/find", [| "find";  |]) in
   Capability.with_ref cluster @@ fun t ->
   let agent = Client.ClusterUser.find ~hostname t in
   let stdout_q = Eio.Stream.create 100 in
@@ -36,7 +36,6 @@ let run_client ~sw cluster =
   let on_complete_t, on_complete_u = Eio.Promise.create () in
   let pout = Ocluster.Server.process_out stdout_q stderr_q on_complete_u in
   let _pin = Client.Agent.spawn cmd pout agent in
-  
   let print_stream q =
    while true do
      Eio.Stream.take q |> Cstruct.to_string |> print_endline
@@ -47,7 +46,9 @@ let run_client ~sw cluster =
   let exit_code = Eio.Promise.await on_complete_t in
   (* TODO flush stdout *)
   Logs.info (fun l -> l "exit code %ld" exit_code);
-  exit (Int32.to_int exit_code)
+  (* TODO triggers shutdown trace *)
+  (* exit (Int32.to_int exit_code) *)
+  ()
 
 let connect uri =
   Eio_main.run @@ fun env ->
@@ -57,6 +58,7 @@ let connect uri =
   let client_vat = Capnp_rpc_unix.client_only_vat ~sw (Eio.Stdenv.net env) in
   let sr = Capnp_rpc_unix.Vat.import_exn client_vat uri in
   let proxy_to_service = Sturdy_ref.connect_exn sr in
+  Eio.Switch.run @@ fun sw ->
   run_client ~sw proxy_to_service
 
 open Cmdliner
@@ -72,4 +74,5 @@ let connect_cmd =
 let () =
   Fmt_tty.setup_std_outputs ();
   Logs.set_reporter reporter;
+  Logs.set_level ~all:true (Some Logs.Info);
   exit (Cmd.eval connect_cmd)

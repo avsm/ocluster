@@ -21,7 +21,7 @@ let hostinfo () =
 let init () =
   let agents = [] in
   let cluster = { agents } in
-  Logs.info (fun l -> l "Initialised cluster state");
+  Eio.traceln "Initialised cluster state";
   cluster
 
 let find ~hostname t = List.find_opt (fun t -> t.hostname = hostname) t.agents
@@ -32,6 +32,7 @@ let register ~hostname ~hostinfo agent_cap t =
   | Some _ -> Error (`Msg "Hostname already exists in cluster")
   | None ->
       t.agents <- agent :: t.agents;
+      Eio.traceln "Registered agent %s" hostname;
       Ok ()
 
 let list t = t.agents
